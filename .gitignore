@@ -1,5 +1,7 @@
-node_modules/
+.env
 __pycache__/
 *.pyc
 .pytest_cache/
-.env
+tests/characterization/.pytest_cache/
+metrics/results/.gitkeep
+.venv/
