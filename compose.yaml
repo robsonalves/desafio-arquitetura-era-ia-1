@@ -17,7 +17,13 @@ services:
 
   app:
     build: ./app
-    env_file: .env
+    # A aplicação NÃO recebe mais as chaves dos providers: só o endereço do
+    # gateway e a virtual key do próprio gateway. As chaves FAKE_* ficam só no
+    # serviço gateway.
+    environment:
+      GATEWAY_BASE_URL: http://gateway:4000/v1
+      GATEWAY_KEY: ${GATEWAY_KEY}
+      TICKETS_FILE: /data/tickets.jsonl
     volumes:
       - ./data:/data:ro
     healthcheck:
@@ -26,5 +32,59 @@ services:
       timeout: 3s
       retries: 20
     depends_on:
+      gateway-keys:
+        condition: service_completed_successfully
+
+  # Banco do gateway: o LiteLLM precisa de Postgres para virtual keys, orçamentos
+  # e limites de requisição (governança do requisito 5). Justificado no
+  # docs/adr/0006-gateway-database.md.
+  gateway-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: litellm
+      POSTGRES_PASSWORD: litellm
+      POSTGRES_DB: litellm
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U litellm"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  gateway:
+    image: ghcr.io/berriai/litellm-database:main-stable
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    volumes:
+      - ./gateway/config.yaml:/app/config.yaml:ro
+    environment:
+      FAKE_OPENAI_KEY: ${FAKE_OPENAI_KEY}
+      FAKE_ANTHROPIC_KEY: ${FAKE_ANTHROPIC_KEY}
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY}
+      DATABASE_URL: postgresql://litellm:litellm@gateway-db:5432/litellm
+      STORE_MODEL_IN_DB: "False"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness')\""]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+    depends_on:
+      gateway-db:
+        condition: service_healthy
       provider-fake:
+        condition: service_healthy
+
+  # Provisão das virtual keys SEM passo manual: cria a chave da aplicação (com
+  # orçamento), a chave de demonstração de orçamento e a de limite de requisições.
+  # Roda uma vez e sai; a aplicação só sobe depois que esta termina.
+  gateway-keys:
+    image: curlimages/curl:8.11.1
+    environment:
+      MASTER_KEY: ${LITELLM_MASTER_KEY}
+      APP_KEY: ${GATEWAY_KEY}
+      BUDGET_DEMO_KEY: ${BUDGET_DEMO_KEY}
+      RATELIMIT_DEMO_KEY: ${RATELIMIT_DEMO_KEY}
+    volumes:
+      - ./gateway/provision-keys.sh:/provision-keys.sh:ro
+    entrypoint: ["sh", "/provision-keys.sh"]
+    depends_on:
+      gateway:
         condition: service_healthy

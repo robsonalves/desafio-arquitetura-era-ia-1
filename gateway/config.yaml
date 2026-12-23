@@ -1,0 +1,141 @@
+# Configuração do AI Gateway (LiteLLM Proxy).
+#
+# A aplicação só conhece os nomes LÓGICOS (model_name): classify, suggest,
+# topics, extract (e as variantes -weak). Qual modelo físico responde é decidido
+# aqui. Trocar o modelo de uma capacidade = editar este arquivo e reiniciar só o
+# serviço `gateway`. As chaves dos providers vivem só aqui (os.environ, injetadas
+# no serviço gateway, nunca no serviço app).
+#
+# Preços declarados (model_info) porque o LiteLLM não conhece os modelos fake;
+# sem eles o custo seria zero e o budget nunca estouraria. Valores do
+# provider-fake/README.md, convertidos de US$/1M tokens para US$/token.
+
+model_list:
+  # ---- classify (F1): primário OpenAI large, fallback técnico Anthropic large ----
+  - model_name: classify
+    litellm_params:
+      model: openai/gpt-fake-large
+      api_base: http://provider-fake:8090/openai/v1
+      api_key: os.environ/FAKE_OPENAI_KEY
+      timeout: 4
+    model_info:
+      input_cost_per_token: 0.0000025
+      output_cost_per_token: 0.00001
+  - model_name: classify-fallback
+    litellm_params:
+      model: anthropic/claude-fake-large
+      api_base: http://provider-fake:8090/anthropic
+      api_key: os.environ/FAKE_ANTHROPIC_KEY
+      timeout: 4
+    model_info:
+      input_cost_per_token: 0.000003
+      output_cost_per_token: 0.000015
+
+  # ---- suggest (F2): primário Anthropic large, fallback técnico OpenAI large ----
+  - model_name: suggest
+    litellm_params:
+      model: anthropic/claude-fake-large
+      api_base: http://provider-fake:8090/anthropic
+      api_key: os.environ/FAKE_ANTHROPIC_KEY
+      timeout: 25
+    model_info:
+      input_cost_per_token: 0.000003
+      output_cost_per_token: 0.000015
+  - model_name: suggest-fallback
+    litellm_params:
+      model: openai/gpt-fake-large
+      api_base: http://provider-fake:8090/openai/v1
+      api_key: os.environ/FAKE_OPENAI_KEY
+      timeout: 25
+    model_info:
+      input_cost_per_token: 0.0000025
+      output_cost_per_token: 0.00001
+  # ---- classify weak (F1): sem nenhum large, cai no OpenAI mini ----
+  # Evidência: na tarefa classify o mini dá a MESMA saída do large (inclusive
+  # casos ambíguos). O cliente espera a confirmação; uma classificação boa do
+  # mini é melhor que erro. Fallback com modelo fraco LIGADO na F1.
+  - model_name: classify-weak
+    litellm_params:
+      model: openai/gpt-fake-mini
+      api_base: http://provider-fake:8090/openai/v1
+      api_key: os.environ/FAKE_OPENAI_KEY
+      timeout: 4
+    model_info:
+      input_cost_per_token: 0.00000015
+      output_cost_per_token: 0.0000006
+
+  # ---- topics (F3): primário Anthropic large, fallback técnico OpenAI large ----
+  - model_name: topics
+    litellm_params:
+      model: anthropic/claude-fake-large
+      api_base: http://provider-fake:8090/anthropic
+      api_key: os.environ/FAKE_ANTHROPIC_KEY
+      timeout: 30
+    model_info:
+      input_cost_per_token: 0.000003
+      output_cost_per_token: 0.000015
+  - model_name: topics-fallback
+    litellm_params:
+      model: openai/gpt-fake-large
+      api_base: http://provider-fake:8090/openai/v1
+      api_key: os.environ/FAKE_OPENAI_KEY
+      timeout: 30
+    model_info:
+      input_cost_per_token: 0.0000025
+      output_cost_per_token: 0.00001
+  # ---- topics weak (F3): sem nenhum large, cai no Anthropic mini ----
+  # Evidência: em topics o mini dá os mesmos temas/contagens do large, e o
+  # relatório é assíncrono (ninguém esperando). Fallback fraco LIGADO na F3.
+  - model_name: topics-weak
+    litellm_params:
+      model: anthropic/claude-fake-mini
+      api_base: http://provider-fake:8090/anthropic
+      api_key: os.environ/FAKE_ANTHROPIC_KEY
+      timeout: 30
+    model_info:
+      input_cost_per_token: 0.0000008
+      output_cost_per_token: 0.000004
+
+  # ---- extract (F4): primário OpenAI large, fallback técnico Anthropic large ----
+  # Sem modelo fraco: extração alimenta automação sem revisão; um campo errado
+  # gera troca errada. Melhor falhar explícito do que extrair com mini.
+  - model_name: extract
+    litellm_params:
+      model: openai/gpt-fake-large
+      api_base: http://provider-fake:8090/openai/v1
+      api_key: os.environ/FAKE_OPENAI_KEY
+      timeout: 4
+    model_info:
+      input_cost_per_token: 0.0000025
+      output_cost_per_token: 0.00001
+  - model_name: extract-fallback
+    litellm_params:
+      model: anthropic/claude-fake-large
+      api_base: http://provider-fake:8090/anthropic
+      api_key: os.environ/FAKE_ANTHROPIC_KEY
+      timeout: 4
+    model_info:
+      input_cost_per_token: 0.000003
+      output_cost_per_token: 0.000015
+
+litellm_settings:
+  # Fallback técnico: quando o primário de uma capacidade falha, tenta o
+  # equivalente large no outro provider. O fallback com modelo fraco (suggest)
+  # entra depois do técnico.
+  # Ordem por capacidade: primário -> fallback técnico (outro provider, large)
+  # -> fallback fraco (mini) só onde a evidência permite. F2 (suggest) e F4
+  # (extract) NÃO têm fraco: sem large, falham explícito (ver ADR de fallback).
+  fallbacks:
+    - classify: ["classify-fallback", "classify-weak"]
+    - suggest: ["suggest-fallback"]
+    - topics: ["topics-fallback", "topics-weak"]
+    - extract: ["extract-fallback"]
+  # Resiliência: timeout explícito e retry limitado com backoff para falhas
+  # transitórias. num_retries é por destino; o teto por capacidade está no README.
+  num_retries: 1
+  retry_after: 1
+  drop_params: true
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
